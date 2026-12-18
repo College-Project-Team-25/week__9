@@ -1,0 +1,78 @@
+GROUP 25 CODE REVIEW COMMENTS (Kelmarsh Wind Farm - 72-Hour Power Forecasting)
+Reviewer: Nithin
+Code reviewed: kelmarsh_wind_forecasting.ipynb (Week 9), read alongside README.md and Combined_Project_Plans.txt
+Cell numbers start at 0, as Jupyter stores them.
+'Original line' = line inside the cell, and raw .ipynb line, in Group 25's file before review (use this one for GitHub comments).
+'Line after review' = where the same code line sits in the reviewed notebook, just under the CODE REVIEW block.
+
+1. Functionality (F1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 9
+Line: original cell line 16 (raw line 232); line after review: cell line 34 (raw line 266)  ->  files = sorted(glob.glob(os.path.join(DATA_DIR, "Turbine_Data_Kelmarsh_*_2024-*.csv")))
+Comment: The turbine number comes from the position of the file in the sorted glob, not from the file name, and nothing checks that exactly six files were found. If one CSV is missing or renamed, every turbine after it is shifted by one, and the notebook only fails much later with a KeyError on t6_power (or an IndexError on turbine_dfs[0] if the folder is empty). Cell 5 has the same pattern.
+Reason: Raw data is not in git, so each person downloads it by hand from Zenodo, and a missing file is a very likely first-run problem. When that happens the error points somewhere far away from the real cause, and in the worst case turbine labels are silently swapped, so the per-turbine results would be wrong without any warning.
+Suggested fix: Read the turbine id from the file name with a small regex, and add assert len(files) == 6 with a message that says which files are expected and where to download them. The inner merge in step 2 should also print how many hours were dropped.
+- Nithin
+
+2. Functionality (F2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 9
+Line: original cell line 37 (raw line 253); line after review: cell line 70 (raw line 302)  ->  df_t["wind_direction"] = df_t["wind_direction"].interpolate().bfill()
+Comment: Wind direction is filled with a plain linear interpolate() before it is turned into u and v. Direction is circular, so a gap between 350 and 10 degrees gets filled with values around 180, which is the opposite direction. The hourly resample().mean() also averages the raw t*_wind_direction column the same way.
+Reason: The u and v features that the models use are built from these filled angles, so every gap near north creates wind blowing the wrong way for those hours. It is a small number of rows, but it is a real data bug and the ranges table in cell 35 also reports the averaged angles as if they were valid.
+Suggested fix: Compute u and v first from the raw readings, interpolate u and v (they are linear quantities), and rebuild direction with np.degrees(np.arctan2(-u, -v)) % 360 if you still need it. Leave a short code comment explaining why.
+- Nithin
+
+3. Functionality (F3)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 39
+Line: original cell line 13 (raw line 1548); line after review: cell line 29 (raw line 1674)  ->  safe_mask = (raw_ws < 3.0) | (raw_ws > 25.0)
+Comment: The 'Hybrid + Safety' rule (0 kW below cut-in and above cut-out) only exists inside this stress test cell. The live forecast in cell 41 and predict_with_models in cell 37 never apply it, so in a real storm above 25 m/s the Random Forest, LightGBM and hybrid outputs can still show large power values.
+Reason: The stress test proves the problem exists but the fix never reaches the code people will use. The README presents 'Hybrid + Safety' as a feature of the pipeline, and the planned dashboard will reuse cell 41, so a user could see full output for a farm that would actually be shut down.
+Suggested fix: Move the rule into one apply_safety_limits(pred_kw, wind_ms) function using CUT_IN_SPEED_MS and CUT_OUT_SPEED_MS, and call it on every model's output in cells 37 and 41. Add a pytest case for 1 m/s, 22 m/s and 32 m/s.
+- Nithin
+
+4. Logic and Readability (L1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 20
+Line: original cell line 22 (raw line 608); line after review: cell line 39 (raw line 689)  ->  feature_cols = [c for c in df_prep.columns if c != "timestamp"]
+Comment: The StandardScaler is fitted on every column, including the targets (t1_power..t6_power, farm_total_power), the theoretical power and the unused lag columns. That is why cell 22 then needs t_means, t_scales, th_means, th_scales, target_mean and target_scale just to turn things back into kW, and why the results table mixes z-score metrics with kW metrics.
+Reason: It isn't leakage, since the scaler is fitted on train only, but it makes the code much harder to follow. Every model has its own scale-and-unscale step, the loss curves end up in different units (z-score vs kW squared), and a small mistake in one of those back-conversions would be very hard to spot.
+Suggested fix: Scale only the 9 input_features and keep targets in kW (tree models don't need scaled targets anyway). Use one small helper to convert LSTM outputs if needed, and report every metric in kW so the comparison table and plots share the same units.
+- Nithin
+
+5. Logic and Readability (L2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 41
+Line: original cell line 82 (raw line 1664); line after review: cell line 97 (raw line 1805)  ->  sl_t = bp["seq_len"]
+Comment: predict_turbines_all_4_models depends on globals from much earlier cells: bp, best_w, lstm_model, lstm_tuned_model, xgb_models, X_test and more. The models are saved to models/ but never loaded back, so the only way to run a forecast is to rerun the whole notebook, including all the Optuna tuning.
+Reason: Anyone who opens the notebook just to make a forecast has to wait for full training first, and if cells run out of order the function quietly uses whatever happens to be in memory. Hidden global state like this is also the main thing that will make the move to FastAPI painful.
+Suggested fix: Save best_w and the LSTM params next to the models (a small JSON file), write a load_models() function that reads everything from models/, and pass the loaded objects into the predict function as arguments instead of reading globals.
+- Nithin
+
+6. Security and Performance (S1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 2
+Line: original cell line 1 (raw line 40); line after review: cell line 17 (raw line 56)  ->  %pip install -q joblib numpy pandas matplotlib scikit-learn torch pyarrow xgboost lightgbm optuna requests
+Comment: Every run installs the latest version of eleven packages with no versions pinned and no requirements.txt in the repo. The code already depends on fairly new APIs, for example root_mean_squared_error (scikit-learn 1.4+), boxplot(tick_labels=...) (matplotlib 3.9+) and early_stopping_rounds in the XGBRegressor constructor.
+Reason: Unpinned installs are a supply-chain risk, since whatever is published on PyPI that day is pulled straight into your environment, and they also break reproducibility. A new release can change results or break a cell, and the planned Docker image and CI will need a fixed list anyway.
+Suggested fix: Add a requirements.txt (or pyproject) with pinned versions, install it once outside the notebook, and replace this cell with a short markdown note. Tools like pip-audit can then check the pinned versions for known vulnerabilities.
+- Nithin
+
+7. Security and Performance (S2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 28
+Line: original cell line 41 (raw line 991); line after review: cell line 56 (raw line 1101)  ->  xgb_study.optimize(xgb_cv_objective, n_trials=30)
+Comment: This search trains 30 trials x 3 folds x 6 turbines = 540 XGBoost models of up to 500 trees, and the LSTM search adds another 30 training runs. There is no pruner, no timeout and no saved study, so all of this runs again on every 'Run All', even when nothing has changed.
+Reason: This is by far the most expensive part of the notebook and it blocks every other step behind it, including the live forecast. With n_jobs=-1 inside each model it can also take over the whole machine. Bad trials can't be stopped early, so most of the time is spent on parameters that clearly won't win.
+Suggested fix: Add a MedianPruner and a timeout, store the study in SQLite with load_if_exists=True, and put the tuning behind a RUN_TUNING flag that otherwise loads the saved best params from a JSON file.
+- Nithin
+
+8. Coding Standards (C1)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 22
+Line: original cell line 1 (raw line 651); line after review: cell line 15 (raw line 746)  ->  train_df = pd.read_parquet(os.path.join(DATA_DIR, "train_scaled.parquet"))
+Comment: train_df, val_df and test_df are reused here for the scaled data after holding the unscaled data in cell 20. Other names are reused too (files, now_uk three times, df_t, m) and many are very short (bp, ev, pl, r, w, tmp, k).
+Reason: When the same name means two different things the reader has to track which cell ran last to know what it holds, and running cells out of order can silently give the wrong data. Short names like bp or pl also make the code hard to review, which goes against the readability goals in your own Test Plan.
+Suggested fix: Use clear, distinct names such as train_scaled_df, best_lstm_params, weather_payload and xgb_model, avoid reusing names across cells, and let flake8 with pep8-naming flag the rest.
+- Nithin
+
+9. Coding Standards (C2)
+Code file: kelmarsh_wind_forecasting.ipynb, cell 12
+Line: original cell line 14 (raw line 359); line after review: cell line 29 (raw line 423)  ->  # Convert power values to kW and compute summary metrics
+Comment: This comment says the values are converted to kW, but no conversion happens because they are already in kW. The markdown in cell 10 also mentions plot_turbine_comparison.py and plot_diurnal_seasonal_heatmap.py, which are not in the repo, and cell 0 still calls this a 'baseline modeling workflow'.
+Reason: Out-of-date comments are worse than none, because readers trust them. These look like leftovers from older scripts that were merged into the notebook, and they make it harder to tell which parts are current. The project plan also still describes an MLP and Chronos, which the code no longer contains.
+Suggested fix: Go through the comments and markdown once, remove references to scripts that no longer exist, fix this line to '# Collect per-turbine power values and means', and update the plan or README so the model list matches what is actually built.
+- Nithin

@@ -1,0 +1,12 @@
+CODE REVIEW COMPLETION FORM - ANSWERS
+Team reviewed: Group 25 (Kelmarsh Wind Farm - 72-Hour Power Forecasting)
+Reviewer: Nithin
+
+1. Overall quality of the code
+The notebook is easy to follow and goes all the way from raw SCADA files to live 72-hour forecasts, which is impressive for Week 9. I liked the physics-based power curve, the chronological split and the stress tests. Most problems come from the notebook growing quickly: shared global state, reused variable names and comments that no longer match the code.
+
+2. Significant issues and suggested actions
+Turbine numbers depend on file order and the six files are never counted, so add an explicit check. Wind direction is interpolated linearly, so gaps near north flip direction; interpolate u and v instead. The cut-in and cut-out safety rule only runs in the stress test and should be applied to every live forecast. Scale only the inputs, not the targets. Save and reload models instead of relying on globals. Pin package versions in a requirements file, and add pruning and a saved study to the Optuna search. Rename shadowed variables and fix out-of-date comments.
+
+3. Reflection on the review process and suggestions
+Reading the project plan before the code helped me check whether the promised features were actually built. Running through edge cases, such as a missing file or a storm, found more bugs than reading line by line. Next time I would review smaller pull requests every week and agree a short style checklist with the team first.
